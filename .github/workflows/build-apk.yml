@@ -27,6 +27,9 @@ jobs:
       - name: Generate Android project files
         run: flutter create --platforms=android --org com.meshtalk --project-name meshtalk .
 
+      - name: Remove generated placeholder test
+        run: rm -rf test
+
       - name: Install dependencies
         run: flutter pub get
 
