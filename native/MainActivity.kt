@@ -1,15 +1,8 @@
 package com.meshtalk.meshtalk
 
 import android.Manifest
-import android.bluetooth.BluetoothAdapter
-import android.bluetooth.BluetoothManager
-import android.bluetooth.le.AdvertiseCallback
-import android.bluetooth.le.AdvertiseData
-import android.bluetooth.le.AdvertiseSettings
-import android.bluetooth.le.ScanCallback
-import android.bluetooth.le.ScanFilter
-import android.bluetooth.le.ScanResult
-import android.bluetooth.le.ScanSettings
+import android.bluetooth.*
+import android.bluetooth.le.*
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
@@ -25,12 +18,31 @@ class MainActivity : FlutterActivity() {
     private val channelName = "meshtalk/nearby"
     private val requestCode = 7412
     private val serviceId = UUID.fromString("7f2a9b10-6d4c-4e8a-9f31-2b6c8d0e4a51")
+    private val messageId = UUID.fromString("7f2a9b11-6d4c-4e8a-9f31-2b6c8d0e4a51")
     private var pendingResult: MethodChannel.Result? = null
     private var scanCallback: ScanCallback? = null
     private var advertiseCallback: AdvertiseCallback? = null
+    private var gattServer: BluetoothGattServer? = null
+    private val clientConnections = mutableListOf<BluetoothGatt>()
     private val found = linkedMapOf<String, String>()
+    private val connected = mutableSetOf<String>()
     private val handler = Handler(Looper.getMainLooper())
     private var timeout: Runnable? = null
+
+    private val serverCallback = object : BluetoothGattServerCallback() {
+        override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
+            if (newState == BluetoothProfile.STATE_DISCONNECTED) connected.remove(device.address)
+        }
+        override fun onCharacteristicWriteRequest(
+            device: BluetoothDevice, requestId: Int, characteristic: BluetoothGattCharacteristic,
+            preparedWrite: Boolean, responseNeeded: Boolean, offset: Int, value: ByteArray
+        ) {
+            if (characteristic.uuid == messageId && value.contentEquals("MESHTALK_PING".toByteArray())) {
+                connected.add(device.address)
+            }
+            if (responseNeeded) gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, null)
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -38,32 +50,20 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "scan" -> startNearbyScan(result)
-                    "stop" -> {
-                        stopNearbyScan()
-                        result.success(null)
-                    }
+                    "stop" -> { stopNearbyScan(); result.success(null) }
                     else -> result.notImplemented()
                 }
             }
     }
 
-    private fun requiredPermissions(): Array<String> {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            arrayOf(
-                Manifest.permission.BLUETOOTH_SCAN,
-                Manifest.permission.BLUETOOTH_ADVERTISE,
-                Manifest.permission.BLUETOOTH_CONNECT
-            )
-        } else {
-            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
-        }
-    }
+    private fun requiredPermissions(): Array<String> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) arrayOf(
+            Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_ADVERTISE,
+            Manifest.permission.BLUETOOTH_CONNECT
+        ) else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
 
     private fun startNearbyScan(result: MethodChannel.Result) {
-        if (pendingResult != null) {
-            result.error("BUSY", "A scan is already running.", null)
-            return
-        }
+        if (pendingResult != null) { result.error("BUSY", "A scan is already running.", null); return }
         val missing = requiredPermissions().filter {
             ActivityCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
@@ -84,48 +84,69 @@ class MainActivity : FlutterActivity() {
             pendingResult = null
             if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
                 if (result != null) beginScan(result)
-            } else {
-                result?.error("PERMISSION_DENIED", "Bluetooth permissions are required to find nearby MeshTalk phones.", null)
-            }
+            } else result?.error("PERMISSION_DENIED", "Bluetooth permissions are required.", null)
         }
     }
 
     private fun beginScan(result: MethodChannel.Result) {
         val manager = getSystemService(BLUETOOTH_SERVICE) as BluetoothManager
-        val adapter: BluetoothAdapter? = manager.adapter
+        val adapter = manager.adapter
         if (adapter == null || !adapter.isEnabled) {
-            result.error("BLUETOOTH_OFF", "Turn on Bluetooth and try again.", null)
-            return
+            result.error("BLUETOOTH_OFF", "Turn on Bluetooth and try again.", null); return
         }
         val scanner = adapter.bluetoothLeScanner
         val advertiser = adapter.bluetoothLeAdvertiser
         if (scanner == null || advertiser == null) {
-            result.error("BLE_UNAVAILABLE", "This phone does not support Bluetooth LE scanning and advertising.", null)
-            return
+            result.error("BLE_UNAVAILABLE", "Bluetooth LE scanning and advertising are unavailable.", null); return
         }
-
         found.clear()
+        connected.clear()
         val parcelUuid = ParcelUuid(serviceId)
-        scanCallback = object : ScanCallback() {
-            override fun onScanResult(callbackType: Int, scanResult: ScanResult) {
-                val device = scanResult.device
-                val id = device.address
-                val label = try {
-                    device.name ?: "MeshTalk phone"
-                } catch (_: SecurityException) {
-                    "MeshTalk phone"
-                }
-                found[id] = label
-            }
-        }
-        advertiseCallback = object : AdvertiseCallback() {}
         try {
+            gattServer = manager.openGattServer(this, serverCallback)
+            val service = BluetoothGattService(serviceId, BluetoothGattService.SERVICE_TYPE_PERIPHERAL)
+            val characteristic = BluetoothGattCharacteristic(
+                messageId,
+                BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_READ,
+                BluetoothGattCharacteristic.PERMISSION_WRITE or BluetoothGattCharacteristic.PERMISSION_READ
+            )
+            service.addCharacteristic(characteristic)
+            gattServer?.addService(service)
+
+            scanCallback = object : ScanCallback() {
+                override fun onScanResult(callbackType: Int, scanResult: ScanResult) {
+                    val device = scanResult.device
+                    val id = device.address
+                    if (id == adapter.address || found.containsKey(id)) return
+                    found[id] = try { device.name ?: "MeshTalk phone" } catch (_: SecurityException) { "MeshTalk phone" }
+                    try {
+                        val gatt = device.connectGatt(this@MainActivity, false, object : BluetoothGattCallback() {
+                            override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+                                if (status == BluetoothGatt.GATT_SUCCESS && newState == BluetoothProfile.STATE_CONNECTED) {
+                                    g.discoverServices()
+                                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                                    g.close()
+                                }
+                            }
+                            override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+                                if (status != BluetoothGatt.GATT_SUCCESS) return
+                                val c = g.getService(serviceId)?.getCharacteristic(messageId) ?: return
+                                c.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                                c.value = "MESHTALK_PING".toByteArray()
+                                if (g.writeCharacteristic(c)) clientConnections.add(g)
+                            }
+                            override fun onCharacteristicWrite(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) {
+                                if (status == BluetoothGatt.GATT_SUCCESS) connected.add(id)
+                            }
+                        })
+                        clientConnections.add(gatt)
+                    } catch (_: SecurityException) { }
+                }
+            }
+            advertiseCallback = object : AdvertiseCallback() {}
             advertiser.startAdvertising(
-                AdvertiseSettings.Builder()
-                    .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
-                    .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
-                    .setConnectable(true)
-                    .build(),
+                AdvertiseSettings.Builder().setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+                    .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM).setConnectable(true).build(),
                 AdvertiseData.Builder().addServiceUuid(parcelUuid).setIncludeDeviceName(false).build(),
                 advertiseCallback
             )
@@ -136,15 +157,16 @@ class MainActivity : FlutterActivity() {
             )
             timeout = Runnable {
                 stopRadio(adapter)
-                result.success(found.values.distinct().toList())
+                val labels = found.map { (id, name) ->
+                    if (connected.contains(id)) "$name — BLE connected" else name
+                }
+                result.success(labels)
             }
-            handler.postDelayed(timeout!!, 10000)
+            handler.postDelayed(timeout!!, 12000)
         } catch (e: SecurityException) {
-            stopRadio(adapter)
-            result.error("PERMISSION_DENIED", "Bluetooth permission was not granted.", null)
+            stopRadio(adapter); result.error("PERMISSION_DENIED", "Bluetooth permission was not granted.", null)
         } catch (e: Exception) {
-            stopRadio(adapter)
-            result.error("SCAN_FAILED", e.message ?: "Bluetooth scan failed.", null)
+            stopRadio(adapter); result.error("SCAN_FAILED", e.message ?: "Bluetooth scan failed.", null)
         }
     }
 
@@ -163,5 +185,9 @@ class MainActivity : FlutterActivity() {
         } catch (_: SecurityException) { }
         scanCallback = null
         advertiseCallback = null
+        clientConnections.forEach { try { it.disconnect(); it.close() } catch (_: Exception) {} }
+        clientConnections.clear()
+        try { gattServer?.close() } catch (_: Exception) {}
+        gattServer = null
     }
 }
