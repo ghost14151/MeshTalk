@@ -1,4 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+import 'package:http/http.dart' as http;
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -34,6 +38,12 @@ class _HomeScreenState extends State<HomeScreen> {
   static const _nearby = MethodChannel('meshtalk/nearby');
   static const _incoming = EventChannel('meshtalk/messages');
   final _text = TextEditingController();
+  final _adminSecret = TextEditingController();
+  static const _storage = FlutterSecureStorage();
+  static const _relayUrl = 'https://tiny-limit-c8c8.ghost14151611.workers.dev';
+  bool _registering = false;
+  bool _registered = false;
+  String? _registrationMessage;
   final List<String> _messages = [];
   StreamSubscription<dynamic>? _subscription;
   bool _scanning = false;
@@ -45,6 +55,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    _loadRegistration();
     _subscription = _incoming.receiveBroadcastStream().listen((event) {
       if (!mounted || event is! String) return;
       setState(() => _messages.add('Received: $event'));
@@ -53,9 +64,45 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
+  Future<void> _loadRegistration() async {
+    final token = await _storage.read(key: 'meshtalk_token');
+    if (mounted) setState(() => _registered = token != null && token.isNotEmpty);
+  }
+
+  Future<void> _registerDevice() async {
+    final secret = _adminSecret.text.trim();
+    if (secret.length < 32 || _registering) {
+      setState(() => _registrationMessage = 'Enter the enrollment secret (at least 32 characters).');
+      return;
+    }
+    setState(() { _registering = true; _registrationMessage = null; });
+    try {
+      final bytes = List<int>.generate(16, (_) => Random.secure().nextInt(256));
+      final deviceId = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+      final response = await http.post(
+        Uri.parse('$_relayUrl/register'),
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode({'adminSecret': secret, 'deviceId': deviceId}),
+      ).timeout(const Duration(seconds: 20));
+      final data = jsonDecode(response.body);
+      if (response.statusCode != 200 || data is! Map || data['token'] is! String) {
+        throw Exception(data is Map ? (data['error'] ?? 'Registration failed') : 'Registration failed');
+      }
+      await _storage.write(key: 'meshtalk_token', value: data['token'] as String);
+      await _storage.write(key: 'meshtalk_device_id', value: deviceId);
+      if (mounted) setState(() { _registered = true; _registrationMessage = 'This phone is registered. Keep its token private.'; });
+      _adminSecret.clear();
+    } catch (e) {
+      if (mounted) setState(() => _registrationMessage = 'Registration failed: $e');
+    } finally {
+      if (mounted) setState(() => _registering = false);
+    }
+  }
+
   @override
   void dispose() {
     _subscription?.cancel();
+    _adminSecret.dispose();
     _text.dispose();
     super.dispose();
   }
@@ -128,6 +175,21 @@ class _HomeScreenState extends State<HomeScreen> {
             ]),
           ),
           const SizedBox(height: 16),
+          Card(child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('DEVICE REGISTRATION', style: TextStyle(color: Color(0xFF36D6FF), fontWeight: FontWeight.bold)),
+              const SizedBox(height: 8),
+              Text(_registered ? 'This phone is registered.' : 'Register this phone once to receive its private access token.'),
+              if (!_registered) ...[
+                const SizedBox(height: 8),
+                TextField(controller: _adminSecret, obscureText: true, decoration: const InputDecoration(labelText: 'Enrollment secret', border: OutlineInputBorder())),
+                const SizedBox(height: 8),
+                FilledButton(onPressed: _registering ? null : _registerDevice, child: Text(_registering ? 'Registering…' : 'Register this phone')),
+              ],
+              if (_registrationMessage != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_registrationMessage!, style: const TextStyle(color: Colors.white70))),
+            ]),
+          )),
           Card(child: ListTile(
             leading: const Icon(Icons.bluetooth_searching, color: Color(0xFF36D6FF)),
             title: const Text('Nearby devices'),
