@@ -104,7 +104,7 @@ class MainActivity : FlutterActivity() {
         val parcelUuid = ParcelUuid(serviceId)
         try {
             gattServer = manager.openGattServer(this, serverCallback)
-            val service = BluetoothGattService(serviceId, BluetoothGattService.SERVICE_TYPE_PERIPHERAL)
+            val service = BluetoothGattService(serviceId, BluetoothGattService.SERVICE_TYPE_PRIMARY)
             val characteristic = BluetoothGattCharacteristic(
                 messageId,
                 BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_READ,
