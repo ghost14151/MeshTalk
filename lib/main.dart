@@ -130,7 +130,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<SecretKey> _messageKey(KeyPair pair, SimplePublicKey remoteKey) async {
     final shared = await X25519().sharedSecretKey(keyPair: pair, remotePublicKey: remoteKey);
-    return HKDF(hmac: Hmac.sha256(), outputLength: 32).deriveKey(
+    return Hkdf(hmac: Hmac.sha256(), outputLength: 32).deriveKey(
       secretKey: shared, nonce: const [], info: utf8.encode('MeshTalk E2EE v1'),
     );
   }
