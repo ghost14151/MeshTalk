@@ -87,7 +87,7 @@ class _HomeScreenState extends State<HomeScreen> {
       if (saved == null) {
         await _storage.write(key: keyStorageName, value: base64Encode(privateBytes));
       }
-      final publicKey = await pair.extractPublicKey() as SimplePublicKey;
+      final publicKey = await pair.extractPublicKey();
       final response = await http.post(
         Uri.parse('$_relayUrl/key'),
         headers: {
