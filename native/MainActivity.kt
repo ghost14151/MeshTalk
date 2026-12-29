@@ -214,7 +214,7 @@ class MainActivity : FlutterActivity() {
 
     private fun sendMessage(message: String): Int {
         val bytes = message.toByteArray(Charsets.UTF_8)
-        if (bytes.size > 180) return 0
+        if (bytes.size > 4096) return 0
         val packet = ByteBuffer.allocate(4 + bytes.size).putInt(bytes.size).put(bytes).array()
         var started = 0
         for ((id, gatt) in clientConnections.toMap()) {
