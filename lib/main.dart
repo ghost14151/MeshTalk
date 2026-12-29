@@ -40,6 +40,11 @@ class _HomeScreenState extends State<HomeScreen> {
   static const _incoming = EventChannel('meshtalk/messages');
   final _text = TextEditingController();
   final _adminSecret = TextEditingController();
+  final _recipientId = TextEditingController();
+  String? _relayStatus;
+  String? _fingerprint;
+  Timer? _relayTimer;
+  bool _relayBusy = false;
   static const _storage = FlutterSecureStorage();
   static const _relayUrl = 'https://tiny-limit-c8c8.ghost14151611.workers.dev';
   bool _registering = false;
@@ -58,6 +63,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _loadRegistration();
+    _relayTimer = Timer.periodic(const Duration(seconds: 12), (_) => _pollRelayInbox());
     _subscription = _incoming.receiveBroadcastStream().listen((event) {
       if (!mounted || event is! String) return;
       setState(() => _messages.add('Received: $event'));
@@ -105,6 +111,121 @@ class _HomeScreenState extends State<HomeScreen> {
       if (mounted) setState(() => _keyMessage = 'Key setup failed: $e');
     }
   }
+
+  Future<Map<String, dynamic>> _identity() async {
+    final token = await _storage.read(key: 'meshtalk_token');
+    final deviceId = await _storage.read(key: 'meshtalk_device_id');
+    final saved = await _storage.read(key: 'meshtalk_x25519_private');
+    if (token == null || deviceId == null || saved == null) {
+      throw Exception('Register this phone and upload its key first.');
+    }
+    final pair = await X25519().newKeyPairFromSeed(base64Decode(saved));
+    final publicKey = await pair.extractPublicKey();
+    final digest = await Sha256().hash(publicKey.bytes);
+    final fingerprint = digest.bytes.take(16).map((b) => b.toRadixString(16).padLeft(2, '0')).join().toUpperCase();
+    if (mounted) setState(() => _fingerprint = fingerprint);
+    return {'token': token, 'deviceId': deviceId, 'pair': pair, 'publicKey': publicKey};
+  }
+
+  Future<SecretKey> _messageKey(KeyPair pair, SimplePublicKey remoteKey) async {
+    final shared = await X25519().sharedSecretKey(keyPair: pair, remotePublicKey: remoteKey);
+    return HKDF(hmac: Hmac.sha256(), outputLength: 32).deriveKey(
+      secretKey: shared, nonce: const [], info: utf8.encode('MeshTalk E2EE v1'),
+    );
+  }
+
+  Future<void> _sendRelayMessage() async {
+    final text = _text.text.trim();
+    final recipient = _recipientId.text.trim();
+    if (text.isEmpty || recipient.length < 16 || _relayBusy) {
+      setState(() => _relayStatus = 'Enter recipient Device ID and message.');
+      return;
+    }
+    setState(() { _relayBusy = true; _relayStatus = 'Encrypting and sending…'; });
+    try {
+      final identity = await _identity();
+      final token = identity['token'] as String;
+      final deviceId = identity['deviceId'] as String;
+      final pair = identity['pair'] as KeyPair;
+      final ownPublic = identity['publicKey'] as SimplePublicKey;
+      final headers = {'Authorization': 'Bearer $token', 'X-Device-Id': deviceId};
+      final keyResponse = await http.get(
+        Uri.parse('$_relayUrl/key?deviceId=${Uri.encodeQueryComponent(recipient)}'),
+        headers: headers,
+      ).timeout(const Duration(seconds: 20));
+      if (keyResponse.statusCode != 200) throw Exception('Recipient key unavailable (${keyResponse.statusCode}).');
+      final keyData = jsonDecode(keyResponse.body) as Map<String, dynamic>;
+      final remoteKey = SimplePublicKey(base64Decode(keyData['publicKey'] as String), type: KeyPairType.x25519);
+      final key = await _messageKey(pair, remoteKey);
+      final nonce = List<int>.generate(12, (_) => Random.secure().nextInt(256));
+      final box = await AesGcm.with256bits().encrypt(utf8.encode(text), secretKey: key, nonce: nonce);
+      final envelope = jsonEncode({
+        'v': 1,
+        'senderId': deviceId,
+        'senderPublicKey': base64Encode(ownPublic.bytes),
+        'nonce': base64Encode(nonce),
+        'ciphertext': base64Encode(box.cipherText),
+        'mac': base64Encode(box.mac.bytes),
+      });
+      final id = List<int>.generate(16, (_) => Random.secure().nextInt(256)).map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+      final response = await http.post(Uri.parse('$_relayUrl/send'),
+        headers: {...headers, 'content-type': 'application/json'},
+        body: jsonEncode({'id': id, 'recipientId': recipient, 'ciphertext': base64Encode(utf8.encode(envelope))}),
+      ).timeout(const Duration(seconds: 20));
+      if (response.statusCode != 201) throw Exception('Relay send failed (${response.statusCode}).');
+      if (mounted) setState(() { _messages.add('Encrypted message sent to $recipient'); _text.clear(); _relayStatus = 'Encrypted message accepted by relay.'; });
+    } catch (e) {
+      if (mounted) setState(() => _relayStatus = 'Relay error: $e');
+    } finally {
+      if (mounted) setState(() => _relayBusy = false);
+    }
+  }
+
+  Future<void> _pollRelayInbox() async {
+    if (_relayBusy) return;
+    try {
+      final identity = await _identity();
+      final token = identity['token'] as String;
+      final deviceId = identity['deviceId'] as String;
+      final headers = {'Authorization': 'Bearer $token', 'X-Device-Id': deviceId};
+      final response = await http.get(Uri.parse('$_relayUrl/inbox'), headers: headers)
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode != 200) return;
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      final rows = (data['messages'] as List<dynamic>? ?? []);
+      final acknowledged = <String>[];
+      for (final item in rows) {
+        if (item is! Map<String, dynamic>) continue;
+        try {
+          final envelopeText = utf8.decode(base64Decode(item['ciphertext'] as String));
+          final envelope = jsonDecode(envelopeText) as Map<String, dynamic>;
+          if (envelope['v'] != 1) continue;
+          final pair = identity['pair'] as KeyPair;
+          final remoteKey = SimplePublicKey(base64Decode(envelope['senderPublicKey'] as String), type: KeyPairType.x25519);
+          final key = await _messageKey(pair, remoteKey);
+          final secretBox = SecretBox(
+            base64Decode(envelope['ciphertext'] as String),
+            nonce: base64Decode(envelope['nonce'] as String),
+            mac: Mac(base64Decode(envelope['mac'] as String)),
+          );
+          final clear = await AesGcm.with256bits().decrypt(secretBox, secretKey: key);
+          if (mounted) setState(() => _messages.add('Received encrypted: ${utf8.decode(clear)}'));
+          acknowledged.add(item['id'] as String);
+        } catch (_) {
+          if (mounted) setState(() => _relayStatus = 'A message could not be decrypted; it was not acknowledged.');
+        }
+      }
+      if (acknowledged.isNotEmpty) {
+        await http.post(Uri.parse('$_relayUrl/ack'),
+          headers: {...headers, 'content-type': 'application/json'},
+          body: jsonEncode({'messageIds': acknowledged}),
+        ).timeout(const Duration(seconds: 15));
+      }
+    } catch (_) {
+      // Keep queued messages for the next foreground poll.
+    }
+  }
+
   Future<void> _registerDevice() async {
     final secret = _adminSecret.text.trim();
     if (secret.length < 32 || _registering) {
@@ -139,6 +260,8 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     _subscription?.cancel();
+    _relayTimer?.cancel();
+    _recipientId.dispose();
     _adminSecret.dispose();
     _text.dispose();
     super.dispose();
@@ -246,6 +369,19 @@ class _HomeScreenState extends State<HomeScreen> {
             ]),
           )),
           const SizedBox(height: 8),
+          Card(child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('ENCRYPTED INTERNET RELAY (BETA)', style: TextStyle(color: Color(0xFF36D6FF), fontWeight: FontWeight.bold)),
+              const SizedBox(height: 8),
+              const Text('Enter the other registered phone Device ID. Messages are encrypted on this phone before upload.'),
+              TextField(controller: _recipientId, decoration: const InputDecoration(labelText: 'Recipient Device ID', border: OutlineInputBorder())),
+              if (_fingerprint != null) SelectableText('This phone fingerprint: $_fingerprint'),
+              if (_relayStatus != null) Text(_relayStatus!, style: const TextStyle(color: Colors.white70)),
+              const SizedBox(height: 8),
+              FilledButton(onPressed: _relayBusy ? null : _sendRelayMessage, child: Text(_relayBusy ? 'Working…' : 'Send encrypted over Internet')),
+            ]),
+          )),
           const Text('TEST CHAT', style: TextStyle(color: Color(0xFF36D6FF), fontWeight: FontWeight.bold, letterSpacing: 1)),
           const SizedBox(height: 8),
           Container(
