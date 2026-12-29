@@ -65,9 +65,18 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     _loadRegistration();
     _relayTimer = Timer.periodic(const Duration(seconds: 12), (_) => _pollRelayInbox());
-    _subscription = _incoming.receiveBroadcastStream().listen((event) {
+    _subscription = _incoming.receiveBroadcastStream().listen((event) async {
       if (!mounted || event is! String) return;
-      setState(() => _messages.add('Received: $event'));
+      if (event.startsWith('MT1:')) {
+        try {
+          final clearText = await _decryptBleEnvelope(event.substring(4));
+          if (mounted) setState(() => _messages.add('Received encrypted over Bluetooth: $clearText'));
+        } catch (_) {
+          if (mounted) setState(() => _sendMessage = 'Encrypted Bluetooth packet failed verification/decryption.');
+        }
+      } else {
+        if (mounted) setState(() => _sendMessage = 'Ignored an unencrypted Bluetooth test message.');
+      }
     }, onError: (_) {
       if (mounted) setState(() => _sendMessage = 'Message listener unavailable.');
     });
@@ -135,6 +144,21 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Future<String> _decryptBleEnvelope(String encodedEnvelope) async {
+    final identity = await _identity();
+    final envelope = jsonDecode(utf8.decode(base64Decode(encodedEnvelope))) as Map<String, dynamic>;
+    if (envelope['v'] != 1) throw Exception('Unsupported encrypted packet version.');
+    final pair = identity['pair'] as KeyPair;
+    final remoteKey = SimplePublicKey(base64Decode(envelope['senderPublicKey'] as String), type: KeyPairType.x25519);
+    final key = await _messageKey(pair, remoteKey);
+    final secretBox = SecretBox(
+      base64Decode(envelope['ciphertext'] as String),
+      nonce: base64Decode(envelope['nonce'] as String),
+      mac: Mac(base64Decode(envelope['mac'] as String)),
+    );
+    return utf8.decode(await AesGcm.with256bits().decrypt(secretBox, secretKey: key));
+  }
+
   Future<void> _sendRelayMessage() async {
     final text = _text.text.trim();
     final recipient = _recipientId.text.trim();
@@ -174,7 +198,22 @@ class _HomeScreenState extends State<HomeScreen> {
         body: jsonEncode({'id': id, 'recipientId': recipient, 'ciphertext': base64Encode(utf8.encode(envelope))}),
       ).timeout(const Duration(seconds: 20));
       if (response.statusCode != 201) throw Exception('Relay send failed (${response.statusCode}).');
-      if (mounted) setState(() { _messages.add('Encrypted message sent to $recipient'); _text.clear(); _relayStatus = 'Encrypted message accepted by relay.'; });
+      var bleStatus = 'No nearby BLE connection; Internet Relay only.';
+      try {
+        final bleCount = await _nearby.invokeMethod<int>('sendMessage', {
+          'message': 'MT1:${base64Encode(utf8.encode(envelope))}',
+        });
+        if ((bleCount ?? 0) > 0) {
+          bleStatus = 'Encrypted packet also sent over Bluetooth to ${bleCount} connected phone(s).';
+        }
+      } on PlatformException {
+        bleStatus = 'Internet Relay sent; encrypted Bluetooth transfer unavailable.';
+      }
+      if (mounted) setState(() {
+        _messages.add('Encrypted message sent to $recipient');
+        _text.clear();
+        _relayStatus = 'Internet Relay accepted. $bleStatus';
+      });
     } catch (e) {
       if (mounted) setState(() => _relayStatus = 'Relay error: $e');
     } finally {
@@ -292,6 +331,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _send() async {
     final message = _text.text.trim();
+    if (message.isNotEmpty) {
+      setState(() => _sendMessage = 'Plain Bluetooth test is disabled here. Use Send encrypted over Internet while both phones are connected.');
+      return;
+    }
     if (message.isEmpty || _sending) return;
     setState(() { _sending = true; _sendMessage = null; });
     try {
@@ -413,7 +456,7 @@ class _HomeScreenState extends State<HomeScreen> {
             child: Text(_sendMessage!, style: const TextStyle(color: Colors.white70)),
           ),
           const SizedBox(height: 12),
-          const Text('Important: this is an unencrypted Bluetooth test. Do not send private information. Both phones must keep MeshTalk open. Internet relay, background forwarding, and end-to-end encryption are not ready yet.',
+          const Text('Bluetooth accepts AES-GCM encrypted envelopes from the encrypted relay flow. This is still a foreground/manual test: both phones must be open, nearby, connected, and sender needs internet to fetch the recipient key. Identity fingerprint verification and automatic background forwarding are not ready.',
             style: TextStyle(color: Colors.orangeAccent, fontSize: 12, height: 1.4)),
         ],
       ),
