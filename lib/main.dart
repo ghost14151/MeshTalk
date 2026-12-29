@@ -43,6 +43,7 @@ class _HomeScreenState extends State<HomeScreen> {
   final _recipientId = TextEditingController();
   String? _relayStatus;
   String? _fingerprint;
+  String? _deviceIdLabel;
   Timer? _relayTimer;
   bool _relayBusy = false;
   static const _storage = FlutterSecureStorage();
@@ -123,7 +124,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final publicKey = await pair.extractPublicKey();
     final digest = await Sha256().hash(publicKey.bytes);
     final fingerprint = digest.bytes.take(16).map((b) => b.toRadixString(16).padLeft(2, '0')).join().toUpperCase();
-    if (mounted) setState(() => _fingerprint = fingerprint);
+    if (mounted) setState(() { _fingerprint = fingerprint; _deviceIdLabel = deviceId; });
     return {'token': token, 'deviceId': deviceId, 'pair': pair, 'publicKey': publicKey};
   }
 
@@ -376,6 +377,7 @@ class _HomeScreenState extends State<HomeScreen> {
               const SizedBox(height: 8),
               const Text('Enter the other registered phone Device ID. Messages are encrypted on this phone before upload.'),
               TextField(controller: _recipientId, decoration: const InputDecoration(labelText: 'Recipient Device ID', border: OutlineInputBorder())),
+              if (_deviceIdLabel != null) SelectableText('This phone Device ID: $_deviceIdLabel'),
               if (_fingerprint != null) SelectableText('This phone fingerprint: $_fingerprint'),
               if (_relayStatus != null) Text(_relayStatus!, style: const TextStyle(color: Colors.white70)),
               const SizedBox(height: 8),
