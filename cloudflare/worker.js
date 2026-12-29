@@ -76,6 +76,33 @@ export default {
         return reply({ token }, 200);
       }
 
+      if (path === "/key" && request.method === "POST") {
+        const deviceId = await authenticate(request, env);
+        if (!deviceId) return reply({ error: "Unauthorized" }, 401);
+        const body = await request.json().catch(() => null);
+        const publicKey = body?.publicKey;
+        if (typeof publicKey !== "string" || publicKey.length < 40 ||
+            publicKey.length > 128 || !/^[A-Za-z0-9_+/-]+={0,2}$/.test(publicKey)) {
+          return reply({ error: "Invalid publicKey" }, 400);
+        }
+        await env.DB.prepare(
+          "UPDATE devices SET public_key = ? WHERE device_id = ? AND revoked_at IS NULL"
+        ).bind(publicKey, deviceId).run();
+        return reply({ saved: true }, 200);
+      }
+
+      if (path === "/key" && request.method === "GET") {
+        const requesterId = await authenticate(request, env);
+        if (!requesterId) return reply({ error: "Unauthorized" }, 401);
+        const targetId = url.searchParams.get("deviceId") || "";
+        if (!targetId || targetId.length > 128) return reply({ error: "Invalid deviceId" }, 400);
+        const row = await env.DB.prepare(
+          "SELECT public_key AS publicKey FROM devices WHERE device_id = ? AND revoked_at IS NULL"
+        ).bind(targetId).first();
+        if (!row || !row.publicKey) return reply({ error: "Public key not found" }, 404);
+        return reply({ deviceId: targetId, publicKey: row.publicKey }, 200);
+      }
+
       if (path === "/send" && request.method === "POST") {
         const senderId = await authenticate(request, env);
         if (!senderId) return reply({ error: "Unauthorized" }, 401);
