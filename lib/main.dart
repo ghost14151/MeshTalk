@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
+import 'package:cryptography/cryptography.dart';
 import 'package:http/http.dart' as http;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter/material.dart';
@@ -44,6 +45,7 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _registering = false;
   bool _registered = false;
   String? _registrationMessage;
+  String? _keyMessage;
   final List<String> _messages = [];
   StreamSubscription<dynamic>? _subscription;
   bool _scanning = false;
@@ -66,9 +68,43 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _loadRegistration() async {
     final token = await _storage.read(key: 'meshtalk_token');
+    final deviceId = await _storage.read(key: 'meshtalk_device_id');
     if (mounted) setState(() => _registered = token != null && token.isNotEmpty);
+    if (token != null && deviceId != null) {
+      await _ensureAndPublishPublicKey(token, deviceId);
+    }
   }
 
+  Future<void> _ensureAndPublishPublicKey(String token, String deviceId) async {
+    try {
+      const keyStorageName = 'meshtalk_x25519_private';
+      final algorithm = X25519();
+      final saved = await _storage.read(key: keyStorageName);
+      final pair = saved == null
+          ? await algorithm.newKeyPair()
+          : await algorithm.newKeyPairFromSeed(base64Decode(saved));
+      final privateBytes = await pair.extractPrivateKeyBytes();
+      if (saved == null) {
+        await _storage.write(key: keyStorageName, value: base64Encode(privateBytes));
+      }
+      final publicKey = await pair.extractPublicKey() as SimplePublicKey;
+      final response = await http.post(
+        Uri.parse('$_relayUrl/key'),
+        headers: {
+          'content-type': 'application/json',
+          'Authorization': 'Bearer $token',
+          'X-Device-Id': deviceId,
+        },
+        body: jsonEncode({'publicKey': base64Encode(publicKey.bytes)}),
+      ).timeout(const Duration(seconds: 20));
+      if (response.statusCode != 200) {
+        throw Exception('Public key upload failed (' + response.statusCode.toString() + ').');
+      }
+      if (mounted) setState(() => _keyMessage = 'This phone public key is saved on the relay.');
+    } catch (e) {
+      if (mounted) setState(() => _keyMessage = 'Key setup failed: $e');
+    }
+  }
   Future<void> _registerDevice() async {
     final secret = _adminSecret.text.trim();
     if (secret.length < 32 || _registering) {
@@ -90,6 +126,7 @@ class _HomeScreenState extends State<HomeScreen> {
       }
       await _storage.write(key: 'meshtalk_token', value: data['token'] as String);
       await _storage.write(key: 'meshtalk_device_id', value: deviceId);
+      await _ensureAndPublishPublicKey(data['token'] as String, deviceId);
       if (mounted) setState(() { _registered = true; _registrationMessage = 'This phone is registered. Keep its token private.'; });
       _adminSecret.clear();
     } catch (e) {
@@ -187,6 +224,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 const SizedBox(height: 8),
                 FilledButton(onPressed: _registering ? null : _registerDevice, child: Text(_registering ? 'Registering…' : 'Register this phone')),
               ],
+              if (_keyMessage != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_keyMessage!, style: const TextStyle(color: Colors.white70))),
               if (_registrationMessage != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_registrationMessage!, style: const TextStyle(color: Colors.white70))),
             ]),
           )),
