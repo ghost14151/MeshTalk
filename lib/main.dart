@@ -69,10 +69,9 @@ class _HomeScreenState extends State<HomeScreen> {
       if (!mounted || event is! String) return;
       if (event.startsWith('MT1:')) {
         try {
-          final clearText = await _decryptBleEnvelope(event.substring(4));
-          if (mounted) setState(() => _messages.add('Received encrypted over Bluetooth: $clearText'));
-        } catch (_) {
-          if (mounted) setState(() => _sendMessage = 'Encrypted Bluetooth packet failed verification/decryption.');
+          await _handleIncomingBleEnvelope(event.substring(4));
+        } catch (e) {
+          if (mounted) setState(() => _sendMessage = 'Encrypted Bluetooth packet could not be processed: $e');
         }
       } else {
         if (mounted) setState(() => _sendMessage = 'Ignored an unencrypted Bluetooth test message.');
@@ -144,6 +143,33 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Future<void> _handleIncomingBleEnvelope(String encodedEnvelope) async {
+    final identity = await _identity();
+    final envelope = jsonDecode(utf8.decode(base64Decode(encodedEnvelope))) as Map<String, dynamic>;
+    if (envelope['v'] != 1 || envelope['recipientId'] is! String || envelope['messageId'] is! String) {
+      throw Exception('Packet is missing its destination or message ID.');
+    }
+    final destination = envelope['recipientId'] as String;
+    if (destination == identity['deviceId']) {
+      final clearText = await _decryptBleEnvelope(encodedEnvelope);
+      if (mounted) setState(() => _messages.add('Received encrypted over Bluetooth: $clearText'));
+      return;
+    }
+    final token = identity['token'] as String;
+    final relayId = identity['deviceId'] as String;
+    final response = await http.post(
+      Uri.parse('$_relayUrl/send'),
+      headers: {'content-type': 'application/json', 'Authorization': 'Bearer $token', 'X-Device-Id': relayId},
+      body: jsonEncode({
+        'id': envelope['messageId'],
+        'recipientId': destination,
+        'ciphertext': base64Encode(utf8.encode(jsonEncode(envelope))),
+      }),
+    ).timeout(const Duration(seconds: 20));
+    if (response.statusCode != 201) throw Exception('Relay upload failed (${response.statusCode}).');
+    if (mounted) setState(() => _messages.add('Encrypted packet automatically forwarded to relay for $destination.'));
+  }
+
   Future<String> _decryptBleEnvelope(String encodedEnvelope) async {
     final identity = await _identity();
     final envelope = jsonDecode(utf8.decode(base64Decode(encodedEnvelope))) as Map<String, dynamic>;
@@ -166,7 +192,7 @@ class _HomeScreenState extends State<HomeScreen> {
       setState(() => _relayStatus = 'Enter recipient Device ID and message.');
       return;
     }
-    setState(() { _relayBusy = true; _relayStatus = 'Encrypting and sending…'; });
+    setState(() { _relayBusy = true; _relayStatus = 'Encrypting message…'; });
     try {
       final identity = await _identity();
       final token = identity['token'] as String;
@@ -174,45 +200,61 @@ class _HomeScreenState extends State<HomeScreen> {
       final pair = identity['pair'] as KeyPair;
       final ownPublic = identity['publicKey'] as SimplePublicKey;
       final headers = {'Authorization': 'Bearer $token', 'X-Device-Id': deviceId};
-      final keyResponse = await http.get(
-        Uri.parse('$_relayUrl/key?deviceId=${Uri.encodeQueryComponent(recipient)}'),
-        headers: headers,
-      ).timeout(const Duration(seconds: 20));
-      if (keyResponse.statusCode != 200) throw Exception('Recipient key unavailable (${keyResponse.statusCode}).');
-      final keyData = jsonDecode(keyResponse.body) as Map<String, dynamic>;
-      final remoteKey = SimplePublicKey(base64Decode(keyData['publicKey'] as String), type: KeyPairType.x25519);
+      final cacheName = 'meshtalk_recipient_key_$recipient';
+      var cachedKey = await _storage.read(key: cacheName);
+      if (cachedKey == null) {
+        final keyResponse = await http.get(
+          Uri.parse('$_relayUrl/key?deviceId=${Uri.encodeQueryComponent(recipient)}'),
+          headers: headers,
+        ).timeout(const Duration(seconds: 20));
+        if (keyResponse.statusCode != 200) {
+          throw Exception('Recipient key unavailable (${keyResponse.statusCode}). Connect to internet once to save this recipient key.');
+        }
+        final keyData = jsonDecode(keyResponse.body) as Map<String, dynamic>;
+        cachedKey = keyData['publicKey'] as String;
+        await _storage.write(key: cacheName, value: cachedKey);
+      }
+      final remoteKey = SimplePublicKey(base64Decode(cachedKey), type: KeyPairType.x25519);
       final key = await _messageKey(pair, remoteKey);
       final nonce = List<int>.generate(12, (_) => Random.secure().nextInt(256));
       final box = await AesGcm.with256bits().encrypt(utf8.encode(text), secretKey: key, nonce: nonce);
+      final id = List<int>.generate(16, (_) => Random.secure().nextInt(256))
+          .map((b) => b.toRadixString(16).padLeft(2, '0')).join();
       final envelope = jsonEncode({
         'v': 1,
+        'messageId': id,
+        'recipientId': recipient,
         'senderId': deviceId,
         'senderPublicKey': base64Encode(ownPublic.bytes),
         'nonce': base64Encode(nonce),
         'ciphertext': base64Encode(box.cipherText),
         'mac': base64Encode(box.mac.bytes),
       });
-      final id = List<int>.generate(16, (_) => Random.secure().nextInt(256)).map((b) => b.toRadixString(16).padLeft(2, '0')).join();
-      final response = await http.post(Uri.parse('$_relayUrl/send'),
-        headers: {...headers, 'content-type': 'application/json'},
-        body: jsonEncode({'id': id, 'recipientId': recipient, 'ciphertext': base64Encode(utf8.encode(envelope))}),
-      ).timeout(const Duration(seconds: 20));
-      if (response.statusCode != 201) throw Exception('Relay send failed (${response.statusCode}).');
-      var bleStatus = 'No nearby BLE connection; Internet Relay only.';
+      var bleCount = 0;
       try {
-        final bleCount = await _nearby.invokeMethod<int>('sendMessage', {
+        bleCount = await _nearby.invokeMethod<int>('sendMessage', {
           'message': 'MT1:${base64Encode(utf8.encode(envelope))}',
-        });
-        if ((bleCount ?? 0) > 0) {
-          bleStatus = 'Encrypted packet also sent over Bluetooth to ${bleCount} connected phone(s).';
-        }
+        }) ?? 0;
       } on PlatformException {
-        bleStatus = 'Internet Relay sent; encrypted Bluetooth transfer unavailable.';
+        bleCount = 0;
+      }
+      if (bleCount == 0) {
+        final response = await http.post(Uri.parse('$_relayUrl/send'),
+          headers: {...headers, 'content-type': 'application/json'},
+          body: jsonEncode({
+            'id': id,
+            'recipientId': recipient,
+            'ciphertext': base64Encode(utf8.encode(envelope)),
+          }),
+        ).timeout(const Duration(seconds: 20));
+        if (response.statusCode != 201) throw Exception('Relay send failed (${response.statusCode}).');
       }
       if (mounted) setState(() {
-        _messages.add('Encrypted message sent to $recipient');
+        _messages.add('Encrypted message sent for $recipient');
         _text.clear();
-        _relayStatus = 'Internet Relay accepted. $bleStatus';
+        _relayStatus = bleCount > 0
+            ? 'Sent over Bluetooth. A nearby registered relay phone will forward the encrypted packet when its internet is available.'
+            : 'Internet Relay accepted. No nearby Bluetooth connection was available.';
       });
     } catch (e) {
       if (mounted) setState(() => _relayStatus = 'Relay error: $e');
