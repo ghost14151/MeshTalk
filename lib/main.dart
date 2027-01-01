@@ -458,7 +458,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _panel(purple, Column(children: [
       ListTile(contentPadding: EdgeInsets.zero, leading: Icon(Icons.bluetooth_searching, color: purple), title: const Text('Nearby phones'),
         subtitle: Text(_scanning ? 'Searching…' : (_scanMessage ?? 'Scan to discover nearby friends')),
-        trailing: IconButton(onPressed: _scanning ? null : _scanNearby, icon: const Icon(Icons.search, color: purple))),
+        trailing: IconButton(onPressed: _scanning ? null : _scanNearby, icon: Icon(Icons.search, color: purple))),
       for (final device in _devices) ListTile(leading: const Icon(Icons.phone_android, color: Colors.white70), title: Text(device, maxLines: 1, overflow: TextOverflow.ellipsis), subtitle: const Text('Nearby MeshTalk device')),
       if (_devices.isEmpty && !_scanning) const Padding(padding: EdgeInsets.only(bottom: 8), child: Text('No nearby phones listed yet.', style: TextStyle(color: Colors.white54))),
     ])),
