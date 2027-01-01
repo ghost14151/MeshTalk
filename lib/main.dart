@@ -430,7 +430,7 @@ class _HomeScreenState extends State<HomeScreen> {
   );
 
   Widget _chatPage(Color purple) => Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-    _panel(purple, const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+    _panel(purple, Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Text('PRIVATE MESSAGING', style: TextStyle(color: purple, fontWeight: FontWeight.bold, letterSpacing: 1)),
       SizedBox(height: 6), Text('Chat with nearby friends or send through an internet relay.', style: TextStyle(color: Colors.white70)),
     ])),
@@ -450,13 +450,13 @@ class _HomeScreenState extends State<HomeScreen> {
   ]));
 
   Widget _friendsPage(Color purple) => ListView(padding: const EdgeInsets.all(16), children: [
-    _panel(purple, const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+    _panel(purple, Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Text('FRIENDS', style: TextStyle(color: purple, fontWeight: FontWeight.bold, letterSpacing: 1)),
       SizedBox(height: 6), Text('Find nearby MeshTalk phones using Bluetooth.', style: TextStyle(color: Colors.white70)),
     ])),
     const SizedBox(height: 14),
     _panel(purple, Column(children: [
-      ListTile(contentPadding: EdgeInsets.zero, leading: const Icon(Icons.bluetooth_searching, color: purple), title: const Text('Nearby phones'),
+      ListTile(contentPadding: EdgeInsets.zero, leading: Icon(Icons.bluetooth_searching, color: purple), title: const Text('Nearby phones'),
         subtitle: Text(_scanning ? 'Searching…' : (_scanMessage ?? 'Scan to discover nearby friends')),
         trailing: IconButton(onPressed: _scanning ? null : _scanNearby, icon: const Icon(Icons.search, color: purple))),
       for (final device in _devices) ListTile(leading: const Icon(Icons.phone_android, color: Colors.white70), title: Text(device, maxLines: 1, overflow: TextOverflow.ellipsis), subtitle: const Text('Nearby MeshTalk device')),
@@ -465,21 +465,21 @@ class _HomeScreenState extends State<HomeScreen> {
   ]);
 
   Widget _relayPage(Color purple) => ListView(padding: const EdgeInsets.all(16), children: [
-    _panel(purple, const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+    _panel(purple, Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Text('RELAY STATUS', style: TextStyle(color: purple, fontWeight: FontWeight.bold, letterSpacing: 1)),
       SizedBox(height: 6), Text('Connection and encrypted delivery controls.', style: TextStyle(color: Colors.white70)),
     ])),
     const SizedBox(height: 14),
     _panel(purple, Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      const ListTile(contentPadding: EdgeInsets.zero, leading: Icon(Icons.bluetooth, color: purple), title: Text('Bluetooth'), subtitle: Text('Nearby connection uses the current foreground test flow.')),
+      ListTile(contentPadding: EdgeInsets.zero, leading: Icon(Icons.bluetooth, color: purple), title: Text('Bluetooth'), subtitle: Text('Nearby connection uses the current foreground test flow.')),
       const Divider(color: Colors.white12),
-      ListTile(contentPadding: EdgeInsets.zero, leading: const Icon(Icons.wifi_tethering, color: purple), title: const Text('Internet relay'), subtitle: Text(_registered ? 'This phone is registered' : 'This phone is not registered')),
+      ListTile(contentPadding: EdgeInsets.zero, leading: Icon(Icons.wifi_tethering, color: purple), title: const Text('Internet relay'), subtitle: Text(_registered ? 'This phone is registered' : 'This phone is not registered')),
       if (_keyMessage != null) Text(_keyMessage!, style: const TextStyle(color: Colors.white70)),
       if (_registrationMessage != null) Text(_registrationMessage!, style: const TextStyle(color: Colors.white70)),
     ])),
     const SizedBox(height: 14),
     _panel(purple, Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      const Text('SEND ENCRYPTED MESSAGE', style: TextStyle(color: purple, fontWeight: FontWeight.bold)),
+      Text('SEND ENCRYPTED MESSAGE', style: TextStyle(color: purple, fontWeight: FontWeight.bold)),
       const SizedBox(height: 10), TextField(controller: _recipientId, decoration: const InputDecoration(labelText: 'Recipient Device ID', border: OutlineInputBorder())),
       const SizedBox(height: 10), if (_relayStatus != null) Text(_relayStatus!, style: const TextStyle(color: Colors.white70)),
       const SizedBox(height: 10),
@@ -491,13 +491,13 @@ class _HomeScreenState extends State<HomeScreen> {
   ]);
 
   Widget _profilePage(Color purple) => ListView(padding: const EdgeInsets.all(16), children: [
-    _panel(purple, const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+    _panel(purple, Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Text('PROFILE', style: TextStyle(color: purple, fontWeight: FontWeight.bold, letterSpacing: 1)),
       SizedBox(height: 6), Text('Your MeshTalk device identity.', style: TextStyle(color: Colors.white70)),
     ])),
     const SizedBox(height: 14),
     _panel(purple, Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      ListTile(contentPadding: EdgeInsets.zero, leading: const Icon(Icons.verified_user_outlined, color: purple), title: const Text('Device registration'), subtitle: Text(_registered ? 'Registered' : 'Not registered')),
+      ListTile(contentPadding: EdgeInsets.zero, leading: Icon(Icons.verified_user_outlined, color: purple), title: const Text('Device registration'), subtitle: Text(_registered ? 'Registered' : 'Not registered')),
       if (_deviceIdLabel != null) SelectableText('Device ID: $_deviceIdLabel'),
       if (_fingerprint != null) SelectableText('Key fingerprint: $_fingerprint'),
       if (!_registered) ...[
@@ -508,5 +508,4 @@ class _HomeScreenState extends State<HomeScreen> {
       if (_registrationMessage != null) Padding(padding: const EdgeInsets.only(top: 6), child: Text(_registrationMessage!, style: const TextStyle(color: Colors.white70))),
     ])),
   ]);
-
-
+}
